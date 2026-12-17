@@ -198,6 +198,8 @@ public final class GlassCapsuleDrawable extends Drawable {
 
     private static final long BEVEL_SPRING_MILLISECONDS = 420;
     private static final float BEVEL_SPRING_TENSION = 1.4f;
+    /** The least tint over the glass's own blur, BitChord's surface opacity. */
+    private static final float OWN_BLUR_TINT = 0.4f;
 
     /** Draws the backdrop [draw] draws through the capsule's bevel, if the bevel is on and can be drawn. */
     private boolean drawBevelled(Canvas canvas, float radius, java.util.function.Consumer<Canvas> draw) {
@@ -584,6 +586,14 @@ public final class GlassCapsuleDrawable extends Drawable {
 
     private void updateFillPaint() {
         // The blurred background of the app is already tinted, unless the glass has a tint of its own.
+        if (host.drawsOwnBackdrop() && tintColor == 0 && style != STYLE_DARK_PLAYER) {
+            // Over its own sharp-edged blur, the glass gets BitChord's surface tint, enough for the icons to read
+            // over a white page or thumbnail.
+            fillPaint.setColor(style == STYLE_DARK
+                    ? withAlpha(Color.BLACK, Math.max(OWN_BLUR_TINT, scaledAlpha(0.5f)))
+                    : withAlpha(Color.WHITE, Math.max(OWN_BLUR_TINT, scaledAlpha(0.5f))));
+            return;
+        }
         fillPaint.setColor(fillOverBlur && tintColor == 0 ? Color.TRANSPARENT : fillColor);
     }
 
@@ -727,6 +737,8 @@ public final class GlassCapsuleDrawable extends Drawable {
                 final Drawable background = appBackground;
                 if (background != null && !host.drawsOwnBackdrop()) indicatorBevel.draw(canvas, bounds.right, bounds.bottom, scratch, radius, background::draw);
                 else indicatorBevel.draw(canvas, bounds.right, bounds.bottom, scratch, radius, host::drawBackdrop);
+                // The glass's tint goes back over the bubble's lens, so it reads as part of the glass.
+                if (Color.alpha(fillPaint.getColor()) != 0) canvas.drawRoundRect(scratch, radius, radius, fillPaint);
             } finally {
                 canvas.restoreToCount(saveCount);
             }
