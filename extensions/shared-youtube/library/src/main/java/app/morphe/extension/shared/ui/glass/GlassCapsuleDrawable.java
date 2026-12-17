@@ -25,6 +25,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.RippleDrawable;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 
 import androidx.annotation.ColorInt;
 import androidx.annotation.NonNull;
@@ -95,6 +96,14 @@ public final class GlassCapsuleDrawable extends Drawable {
          * background. The canvas is clipped to the capsule, and the fill of the glass is drawn over it.
          */
         default void drawBackdrop(Canvas canvas) {
+        }
+
+        /**
+         * @return If {@link #drawBackdrop(Canvas)} blurs the page itself, used instead of the blurred
+         *         background of the app.
+         */
+        default boolean drawsOwnBackdrop() {
+            return false;
         }
 
         /**
@@ -181,8 +190,14 @@ public final class GlassCapsuleDrawable extends Drawable {
     public void setBevel(boolean bevel) {
         if (this.bevel == bevel) return;
         this.bevel = bevel;
+        // The bevelled bubble springs to the next button, a little past it and back, as HushGram's does.
+        indicatorAnimator.setDuration(bevel ? BEVEL_SPRING_MILLISECONDS : INDICATOR_ANIMATION_MILLISECONDS);
+        indicatorAnimator.setInterpolator(bevel ? new OvershootInterpolator(BEVEL_SPRING_TENSION) : new DecelerateInterpolator());
         invalidateSelf();
     }
+
+    private static final long BEVEL_SPRING_MILLISECONDS = 420;
+    private static final float BEVEL_SPRING_TENSION = 1.4f;
 
     /** Draws the backdrop [draw] draws through the capsule's bevel, if the bevel is on and can be drawn. */
     private boolean drawBevelled(Canvas canvas, float radius, java.util.function.Consumer<Canvas> draw) {
@@ -599,7 +614,7 @@ public final class GlassCapsuleDrawable extends Drawable {
                 canvas.drawRoundRect(scratch, shadowRadius, shadowRadius, shadowPaint);
             }
 
-            final boolean overBlur = appBackground != null && style != STYLE_DARK_PLAYER;
+            final boolean overBlur = appBackground != null && style != STYLE_DARK_PLAYER && !host.drawsOwnBackdrop();
             if (overBlur != fillOverBlur) {
                 fillOverBlur = overBlur;
                 updateFillPaint();
@@ -710,7 +725,7 @@ public final class GlassCapsuleDrawable extends Drawable {
             try {
                 canvas.clipPath(capsulePath);
                 final Drawable background = appBackground;
-                if (background != null) indicatorBevel.draw(canvas, bounds.right, bounds.bottom, scratch, radius, background::draw);
+                if (background != null && !host.drawsOwnBackdrop()) indicatorBevel.draw(canvas, bounds.right, bounds.bottom, scratch, radius, background::draw);
                 else indicatorBevel.draw(canvas, bounds.right, bounds.bottom, scratch, radius, host::drawBackdrop);
             } finally {
                 canvas.restoreToCount(saveCount);

@@ -9,6 +9,12 @@ package app.morphe.extension.youtube.patches;
 
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.os.Build;
+import android.view.ViewParent;
+import java.util.ArrayList;
+import app.morphe.extension.shared.theme.ThemeUtils;
+import app.morphe.extension.shared.ui.glass.GlassBackdrop;
+import app.morphe.extension.shared.ui.glass.GlassBevel;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
@@ -156,6 +162,8 @@ public final class YouTubeGlassNavigationBar {
      */
     private static final float LIGHT_BLUR_TINT_ALPHA = 0.50f;
     private static final float DARK_BLUR_TINT_ALPHA = 0.40f;
+    /** The blur of the page behind the bar with the bevelled edge, which blurs it itself. */
+    private static final float BEVEL_BLUR_RADIUS = Dim.dp(16);
 
     /**
      * How opaque the glass is, from the opacity slider. Every alpha is scaled by it: 50 keeps the
@@ -553,8 +561,17 @@ public final class YouTubeGlassNavigationBar {
 
         CapsuleHost capsuleHost = new CapsuleHost(pivotBar);
         GlassCapsuleDrawable glass = new GlassCapsuleDrawable(pivotBar, capsuleHost, OPACITY_SCALE, false, getRimScale());
-        glass.setBevel(Settings.NAVIGATION_BAR_GLASS_BEVEL.get());
+        final boolean bevel = Settings.NAVIGATION_BAR_GLASS_BEVEL.get();
+        glass.setBevel(bevel);
+        capsuleHost.ownBackdrop = bevel && GlassBevel.supported();
         currentDrawable = new WeakReference<>(glass);
+
+        if (capsuleHost.ownBackdrop) {
+            // The page behind the capsule is blurred by the glass itself, so it is drawn again as the page scrolls.
+            pivotBar.getViewTreeObserver().addOnScrollChangedListener(() -> {
+                if (currentPivotBar.get() == pivotBar && pivotBar.getBackground() == glass) pivotBar.invalidate();
+            });
+        }
 
         // The height the app gives the bar, without the room below the buttons.
         ViewGroup.LayoutParams params = pivotBar.getLayoutParams();
@@ -741,6 +758,60 @@ public final class YouTubeGlassNavigationBar {
 
         CapsuleHost(View host) {
             this.host = host;
+        }
+
+        /**
+         * With the bevelled edge the glass blurs the page behind the bar itself, as HushGram's glass tab bar does,
+         * instead of the background of the app, which the bevel can't bend.
+         */
+        boolean ownBackdrop;
+        @Nullable private GlassBackdrop backdrop;
+        private boolean recording, backdropFailed;
+        private final List<View> viewsBehind = new ArrayList<>();
+
+        @Override
+        public boolean drawsOwnBackdrop() {
+            return ownBackdrop && !backdropFailed;
+        }
+
+        @Override
+        public void drawBackdrop(Canvas canvas) {
+            if (!ownBackdrop) return;
+            final int background = ThemeUtils.getAppBackgroundColor();
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || backdropFailed || recording
+                    || !canvas.isHardwareAccelerated()) {
+                canvas.drawColor(background);
+                return;
+            }
+            recording = true;
+            try {
+                collectViewsBehind(host, viewsBehind);
+                if (backdrop == null) backdrop = new GlassBackdrop("GlassNavigationBarBevel", BEVEL_BLUR_RADIUS);
+                backdrop.draw(canvas, host, viewsBehind, background);
+            } catch (Exception ex) {
+                backdropFailed = true;
+                Logger.printException(() -> "Glass navigation bar backdrop failure", ex);
+                canvas.drawColor(background);
+            } finally {
+                viewsBehind.clear();
+                recording = false;
+            }
+        }
+
+        /** The views drawn before [target], which are behind it, in the order they are drawn. */
+        private static void collectViewsBehind(View target, List<View> into) {
+            View child = target;
+            for (ViewParent parent = target.getParent(); parent instanceof ViewGroup group; parent = group.getParent()) {
+                final int index = group.indexOfChild(child);
+                for (int i = index - 1; i >= 0; i--) {
+                    View view = group.getChildAt(i);
+                    if (view.getVisibility() == View.VISIBLE && view.getWidth() > 0 && view.getHeight() > 0
+                            && view.getAlpha() > 0) {
+                        into.add(0, view);
+                    }
+                }
+                child = group;
+            }
         }
 
         @Override
