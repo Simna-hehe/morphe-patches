@@ -171,6 +171,27 @@ public final class GlassCapsuleDrawable extends Drawable {
      */
     private float rimScale;
 
+    /** The bevelled glass edge (BitChord style), drawn by {@link GlassBevel}. */
+    private boolean bevel;
+    @Nullable private GlassBevel capsuleBevel, indicatorBevel;
+    private final RectF indicatorBox = new RectF();
+    private float indicatorCorner;
+
+    /** Whether the capsule and its indicator get a bevelled glass edge, on Android 13 and newer. */
+    public void setBevel(boolean bevel) {
+        if (this.bevel == bevel) return;
+        this.bevel = bevel;
+        invalidateSelf();
+    }
+
+    /** Draws the backdrop [draw] draws through the capsule's bevel, if the bevel is on and can be drawn. */
+    private boolean drawBevelled(Canvas canvas, float radius, java.util.function.Consumer<Canvas> draw) {
+        if (!bevel || !GlassBevel.supported()) return false;
+        if (capsuleBevel == null) capsuleBevel = new GlassBevel();
+        final Rect bounds = getBounds();
+        return capsuleBevel.draw(canvas, bounds.right, bounds.bottom, capsule, radius, draw);
+    }
+
     /**
      * The color the glass is tinted with, such as of the album art, or 0 for the colors of the theme.
      */
@@ -588,7 +609,8 @@ public final class GlassCapsuleDrawable extends Drawable {
                 final int saveCount = canvas.save();
                 try {
                     canvas.clipPath(capsulePath);
-                    appBackground.draw(canvas);
+                    final Drawable background = appBackground;
+                    if (!drawBevelled(canvas, radius, background::draw)) background.draw(canvas);
                 } catch (Exception ex) {
                     // The background of the app may expect to be drawn by the bar itself.
                     Logger.printException(() -> "Glass navigation bar app background failure", ex);
@@ -601,7 +623,7 @@ public final class GlassCapsuleDrawable extends Drawable {
                 final int saveCount = canvas.save();
                 try {
                     canvas.clipPath(capsulePath);
-                    host.drawBackdrop(canvas);
+                    if (!drawBevelled(canvas, radius, host::drawBackdrop)) host.drawBackdrop(canvas);
                 } finally {
                     canvas.restoreToCount(saveCount);
                 }
@@ -613,6 +635,18 @@ public final class GlassCapsuleDrawable extends Drawable {
             canvas.drawRoundRect(capsule, radius, radius, sheenPaint);
 
             drawIndicator(canvas);
+
+            if (bevel && style != STYLE_DARK_PLAYER && GlassBevel.supported()) {
+                GlassBevel.shine(canvas, capsule, radius, Dim.dp1);
+                if (lastIndicatorValid) GlassBevel.shine(canvas, indicatorBox, indicatorCorner, Dim.dp1);
+                // The bevel has its own edge: the dark line inside the rim would draw a second capsule in it.
+                if (rimScale <= 0) return;
+                scratch.set(capsule);
+                scratch.inset(STROKE_WIDTH / 2, STROKE_WIDTH / 2);
+                final float edgeRadius = Math.max(0, radius - STROKE_WIDTH / 2);
+                canvas.drawRoundRect(scratch, edgeRadius, edgeRadius, strokePaint);
+                return;
+            }
 
             if (rimScale <= 0) return;
 
@@ -668,7 +702,23 @@ public final class GlassCapsuleDrawable extends Drawable {
 
         scratch.set(left, scratch.top, right, scratch.bottom);
         if (scratch.height() <= 0) return;
+        // With the bevel the indicator is a lens of its own, the backdrop bent at its rim as at the capsule's.
+        if (bevel && style != STYLE_DARK_PLAYER && GlassBevel.supported()) {
+            if (indicatorBevel == null) indicatorBevel = new GlassBevel();
+            final Rect bounds = getBounds();
+            final int saveCount = canvas.save();
+            try {
+                canvas.clipPath(capsulePath);
+                final Drawable background = appBackground;
+                if (background != null) indicatorBevel.draw(canvas, bounds.right, bounds.bottom, scratch, radius, background::draw);
+                else indicatorBevel.draw(canvas, bounds.right, bounds.bottom, scratch, radius, host::drawBackdrop);
+            } finally {
+                canvas.restoreToCount(saveCount);
+            }
+        }
         canvas.drawRoundRect(scratch, radius, radius, indicatorPaint);
+        indicatorBox.set(scratch);
+        indicatorCorner = radius;
 
         lastIndicatorLeft = left;
         lastIndicatorRight = right;

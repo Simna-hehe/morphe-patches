@@ -1,0 +1,33 @@
+name: Build bevel glass bundle
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - bevel-glass
+
+jobs:
+  build:
+    name: Build
+    permissions:
+      contents: read
+      packages: read
+    runs-on: ubuntu-latest
+    env:
+      GITHUB_ACTOR: ${{ github.actor }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - run: chmod +x gradlew
+      - run: ./gradlew :patches:checkStringResources --no-daemon
+      - run: ./gradlew :patches:buildAndroid -PpatchesName="Morphe Bevel Glass" --no-daemon
+      - uses: actions/upload-artifact@v7
+        with:
+          name: morphe-patches
+          path: patches/build/libs/*.mpp
