@@ -53,6 +53,54 @@ public final class GlassBevel {
             + "  return content.eval(p - normal * pull) * inside;\n"
             + "}\n";
 
+    /**
+     * The lifted selection pill's lens ({@link GlassPillMotion}): within [height] of its rim the bar under it (the
+     * glass and the tabs) is drawn from further in, by a quarter-circle curve up to [amount] at the edge, so the pill
+     * magnifies into its rim as a drop of glass does. Toward its corners the bend splits into a spectrum, red one way
+     * and violet the other, strongest on the diagonals. After Kyant0/backdrop's refraction with dispersion (Apache 2.0)
+     * as BitChord's lift lens uses it: 12dp deep, 14dp strong.
+     */
+    private static final String PILL_SHADER = ""
+            + "uniform shader content;\n"
+            + "uniform float4 box;\n"
+            + "uniform float radius;\n"
+            + "uniform float height;\n"
+            + "uniform float amount;\n"
+            + "half4 main(float2 p) {\n"
+            + "  float2 mid = (box.xy + box.zw) * 0.5;\n"
+            + "  float2 hs = (box.zw - box.xy) * 0.5;\n"
+            + "  float2 c = p - mid;\n"
+            + "  float2 q = abs(c) - (hs - float2(radius));\n"
+            + "  float d = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - radius;\n"
+            + "  float inside = clamp(0.5 - d, 0.0, 1.0);\n"
+            + "  if (inside <= 0.0) return half4(0.0);\n"
+            + "  float depth = max(0.0, -d);\n"
+            + "  if (height < 0.5 || depth >= height) return content.eval(p) * inside;\n"
+            // The normal off a rounder box than the pill, so it turns smoothly along the straight sides too.
+            + "  float soft = min(radius * 1.5, min(hs.x, hs.y));\n"
+            + "  float2 k = abs(c) - (hs - float2(soft));\n"
+            + "  float2 normal = (k.x >= 0.0 || k.y >= 0.0)\n"
+            + "      ? sign(c) * normalize(max(k, float2(0.0001)))\n"
+            + "      : sign(c) * (k.x >= k.y ? float2(1.0, 0.0) : float2(0.0, 1.0));\n"
+            + "  float t = 1.0 - depth / height;\n"
+            + "  float2 bend = -normal * (1.0 - sqrt(max(0.0, 1.0 - t * t))) * amount;\n"
+            + "  float2 at = p + bend;\n"
+            + "  float2 split = bend * (c.x * c.y) / (hs.x * hs.y);\n"
+            // Seven samples across the spectrum, each adding to the channels its colour has.
+            + "  half4 o = content.eval(at + split);\n"
+            + "  half4 o1 = content.eval(at + split * 0.6667);\n"
+            + "  half4 o2 = content.eval(at + split * 0.3333);\n"
+            + "  half4 g = content.eval(at);\n"
+            + "  half4 o4 = content.eval(at - split * 0.3333);\n"
+            + "  half4 o5 = content.eval(at - split * 0.6667);\n"
+            + "  half4 o6 = content.eval(at - split);\n"
+            + "  half r = (o.r + o1.r + o2.r) / 3.5 + o6.r / 7.0;\n"
+            + "  half gr = o1.g / 7.0 + (o2.g + g.g + o4.g) / 3.5;\n"
+            + "  half b = (o4.b + o5.b + o6.b) / 3.0;\n"
+            + "  half a = (o.a + o1.a + o2.a + g.a + o4.a + o5.a + o6.a) / 7.0;\n"
+            + "  return half4(r, gr, b, a) * inside;\n"
+            + "}\n";
+
     private static final String SHINE_SHADER = ""
             + "uniform float4 box;\n"
             + "uniform float radius;\n"
@@ -76,6 +124,18 @@ public final class GlassBevel {
 
     private static boolean broken;
 
+    /** Whether this draws the lifted indicator's lens ({@link #PILL_SHADER}) rather than the bevel. */
+    private final boolean pill;
+    private float lensHeight, lensAmount;
+
+    public GlassBevel() {
+        this(false);
+    }
+
+    public GlassBevel(boolean pill) {
+        this.pill = pill;
+    }
+
     @Nullable private RuntimeShader shader;
     @Nullable private RenderNode node;
     @Nullable private static RuntimeShader shine;
@@ -94,7 +154,7 @@ public final class GlassBevel {
         try {
             RuntimeShader lens = shader;
             if (lens == null) {
-                lens = new RuntimeShader(BEVEL_SHADER);
+                lens = new RuntimeShader(pill ? PILL_SHADER : BEVEL_SHADER);
                 shader = lens;
             }
             RenderNode layer = node;
@@ -104,7 +164,12 @@ public final class GlassBevel {
             }
             lens.setFloatUniform("box", box.left, box.top, box.right, box.bottom);
             lens.setFloatUniform("radius", Math.max(0f, radius));
-            lens.setFloatUniform("band", BAND * Math.min(box.width(), box.height()) / 2f);
+            if (pill) {
+                lens.setFloatUniform("height", lensHeight);
+                lens.setFloatUniform("amount", lensAmount);
+            } else {
+                lens.setFloatUniform("band", BAND * Math.min(box.width(), box.height()) / 2f);
+            }
             layer.setPosition(0, 0, width, height);
             layer.setRenderEffect(RenderEffect.createRuntimeShaderEffect(lens, "content"));
             Canvas recording = layer.beginRecording(width, height);
@@ -122,8 +187,22 @@ public final class GlassBevel {
         }
     }
 
+    /** As {@link #draw}, through the lifted indicator's lens, [height] deep and [amount] strong at the rim. */
+    public boolean drawLens(Canvas canvas, int width, int height, RectF box, float radius, float lensHeight,
+                            float lensAmount, Consumer<Canvas> backdrop) {
+        this.lensHeight = lensHeight;
+        this.lensAmount = lensAmount;
+        return draw(canvas, width, height, box, radius, backdrop);
+    }
+
     /** Strokes the bevel's light round [box] with [radius] corners, at [density]. */
     public static void shine(Canvas canvas, RectF box, float radius, float density) {
+        shine(canvas, box, radius, density, 1f);
+    }
+
+    /** As {@link #shine(Canvas, RectF, float, float)}, at [alpha] of its strength. */
+    public static void shine(Canvas canvas, RectF box, float radius, float density, float alpha) {
+        if (alpha <= 0f) return;
         if (broken || !supported() || !canvas.isHardwareAccelerated()) return;
         try {
             RuntimeShader made = shine;
@@ -143,7 +222,7 @@ public final class GlassBevel {
             made.setFloatUniform("radius", Math.max(0f, radius));
             // A light from the top left, at 45 degrees.
             made.setFloatUniform("light", -0.70710677f, -0.70710677f);
-            made.setFloatUniform("strength", SHINE_STRENGTH);
+            made.setFloatUniform("strength", SHINE_STRENGTH * Math.min(1f, alpha));
             paint.setStrokeWidth(width);
             float r = Math.max(0f, radius - half);
             canvas.drawRoundRect(box.left + half, box.top + half, box.right - half, box.bottom - half, r, r, paint);

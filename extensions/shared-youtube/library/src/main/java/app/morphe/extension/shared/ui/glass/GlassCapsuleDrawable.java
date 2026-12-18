@@ -553,6 +553,8 @@ public final class GlassCapsuleDrawable extends Drawable {
         animationFromRight = lastIndicatorRight;
 
         indicatorAnimator.cancel();
+        // The bevelled indicator has its own springs (GlassPillMotion).
+        if (bevel && GlassBevel.supported()) animationFromValid = false;
         if (animationFromValid) {
             indicatorAnimator.start();
         } else {
@@ -693,6 +695,121 @@ public final class GlassCapsuleDrawable extends Drawable {
         }
     }
 
+    /** How much taller than the capsule the lifted indicator stands, BitChord's 9dp. */
+    private static final float LIFT_GROW_DP = 9f;
+    /** How deep the lifted indicator's lens reaches in from its rim, and how far it bends there, in dp: BitChord's. */
+    private static final float LIFT_LENS_HEIGHT_DP = 12f;
+    private static final float LIFT_LENS_AMOUNT_DP = 14f;
+
+    @Nullable private GlassPillMotion motion;
+    @Nullable private GlassBevel liftLens;
+    @Nullable private LiftOverlay liftOverlay;
+    /** Where the lifted indicator is drawn this frame. */
+    private final RectF liftBox = new RectF();
+
+    /**
+     * Moves the bevelled indicator on to the button between [targetLeft] and [targetRight], in {@link #scratch}.
+     *
+     * @return If it's lifted this frame, drawn over the buttons by {@link LiftOverlay} rather than here.
+     */
+    private boolean lifted(float targetLeft, float targetRight) {
+        final float density = view.getResources().getDisplayMetrics().density;
+        GlassPillMotion m = motion;
+        if (m == null) {
+            m = new GlassPillMotion(density);
+            motion = m;
+        }
+        final double goal = (targetLeft + targetRight) / 2.0;
+        final float restW = Math.max(1f, targetRight - targetLeft);
+        if (Double.isNaN(m.target) || (m.isFlat && Math.abs(goal - m.target) < restW / 2f)) {
+            // Placed, or the button nudged by a layout: no trip to make.
+            if (Double.isNaN(m.target) || goal != m.target) m.snapTo(goal);
+        } else if (goal != m.target) {
+            m.animateTo(goal);
+        }
+        if (m.tick(System.nanoTime())) invalidateSelf();
+        if (m.isFlat) return false;
+
+        final float restH = Math.max(1f, scratch.height());
+        final float raisedH = capsule.height() + LIFT_GROW_DP * density;
+        final float w = m.liveWidth(restW, raisedH * restW / restH);
+        final float h = m.liveHeight(restH, raisedH);
+        final float cy = scratch.centerY();
+        liftBox.set(m.position - w / 2f, cy - h / 2f, m.position + w / 2f, cy + h / 2f);
+        LiftOverlay overlay = liftOverlay;
+        if (overlay == null) {
+            overlay = new LiftOverlay();
+            liftOverlay = overlay;
+            view.getOverlay().add(overlay);
+        }
+        overlay.setBounds(getBounds());
+        return true;
+    }
+
+    /** BitChord's lifted indicator, drawn over the buttons: the bar under it through a lens, with a rim. */
+    private final class LiftOverlay extends Drawable {
+        @Override
+        public void draw(@NonNull Canvas canvas) {
+            final GlassPillMotion m = motion;
+            if (m == null || m.isFlat || !bevel || style == STYLE_DARK_PLAYER) return;
+            if (liftLens == null) liftLens = new GlassBevel(true);
+            final float density = view.getResources().getDisplayMetrics().density;
+            final RectF box = liftBox;
+            final float radius = box.height() / 2f;
+            final Rect bounds = GlassCapsuleDrawable.this.getBounds();
+            final float capsuleRadius = host.getCornerRadius(capsule);
+            final boolean drawn = liftLens.drawLens(canvas, bounds.right, bounds.bottom, box, radius,
+                    LIFT_LENS_HEIGHT_DP * density * m.glassPresence, LIFT_LENS_AMOUNT_DP * density * m.material,
+                    c -> {
+                        // What the indicator bends, bottom to top: the page, the glass, the indicator's fill, the buttons.
+                        final Drawable background = appBackground;
+                        if (background != null && !host.drawsOwnBackdrop()) background.draw(c);
+                        else host.drawBackdrop(c);
+                        final int saved = c.save();
+                        c.clipPath(capsulePath);
+                        if (Color.alpha(fillPaint.getColor()) != 0) c.drawRect(bounds, fillPaint);
+                        c.drawRoundRect(capsule, capsuleRadius, capsuleRadius, sheenPaint);
+                        c.restoreToCount(saved);
+                        final int fill = indicatorPaint.getAlpha();
+                        indicatorPaint.setAlpha(Math.round(fill * (1f - m.material)));
+                        c.drawRoundRect(box, radius, radius, indicatorPaint);
+                        indicatorPaint.setAlpha(fill);
+                        if (view instanceof android.view.ViewGroup group) {
+                            for (int i = 0; i < group.getChildCount(); i++) {
+                                final View child = group.getChildAt(i);
+                                if (child.getVisibility() != View.VISIBLE || child.getAlpha() <= 0f) continue;
+                                final int s = c.save();
+                                c.translate(child.getLeft(), child.getTop());
+                                c.concat(child.getMatrix());
+                                if (child.getAlpha() < 1f) {
+                                    c.saveLayerAlpha(0, 0, child.getWidth(), child.getHeight(),
+                                            Math.round(child.getAlpha() * 255));
+                                }
+                                child.draw(c);
+                                c.restoreToCount(s);
+                            }
+                        }
+                    });
+            if (!drawn) return;
+            // The rim is gone by the time the hand-off is 55% through.
+            final float rim = Math.max(0f, Math.min(1f, (m.glassPresence - 0.45f) / 0.55f)) * m.material;
+            GlassBevel.shine(canvas, box, radius, density, rim);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+        }
+
+        @Override
+        public void setColorFilter(@Nullable ColorFilter colorFilter) {
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
+    }
+
     private void drawIndicator(Canvas canvas) {
         lastIndicatorValid = false;
 
@@ -715,6 +832,8 @@ public final class GlassCapsuleDrawable extends Drawable {
         }
         final float targetLeft = scratch.left;
         final float targetRight = scratch.right;
+        // With the bevel, the indicator moves as BitChord's does, lifted into a lens over the buttons on the way.
+        if (bevel && style != STYLE_DARK_PLAYER && GlassBevel.supported() && lifted(targetLeft, targetRight)) return;
 
         float left = targetLeft;
         float right = targetRight;
